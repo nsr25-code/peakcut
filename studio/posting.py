@@ -313,6 +313,7 @@ def on_job_done(job):
                 comp_res = None
             if comp_res:
                 base_title = re.sub(r"\s*#shorts\b", "", str(qualified[0].get("title") or qualified[0].get("hook") or "Insane Moments"), flags=re.I).strip()
+                base_title = re.sub(r"[^\w\s!?'\-]", "", base_title).strip()
                 comp_title = f"Top 3: {base_title}"
                 if len(comp_title) > 41:
                     comp_title = comp_title[:41].rsplit(" ", 1)[0].strip()

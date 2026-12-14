@@ -63,7 +63,7 @@ Rules:
 - description: Search-SEO optimized description (2-3 sentences): put exact searchable game + action keywords naturally in sentence 1 for YouTube Search discovery, plus a short engaging CTA.
 - hashtags: 5 to 7 trending, SEO-rich hashtags without the # sign.
 - highlight_words: 3 to 6 single words spoken in the clip that carry the punch.
-- vo_hook: 1 punchy, specific 5-8 word spoken intro line (plain text, NO emojis, NO hashtags) teasing the exact climax/twist in this clip (e.g. "Nobody saw this 5-star police trap coming", "One shot left against a full squad"). NEVER repeat generic "Wait until you see this" lines! Use American English for GTA clips and crisp Roman Hinglish only for Hindi/Free Fire clips.
+- vo_hook: 1 ultra-punchy 3-6 word spoken intro line (plain text, NO emojis, NO hashtags) teasing the exact climax/twist in this clip (e.g. "Watch this insane cop trap", "One shot versus four players"). NEVER repeat generic "Wait until you see this" lines! Use American English for GTA clips and crisp Roman Hinglish only for Hindi/Free Fire clips.
 - comment: 1 short, specific question (under 110 chars, 1 emoji) referencing the exact moment, move, or number in THIS clip to spark replies (natural American English for GTA; Hinglish for Free Fire).
 - Write hook, title, description, hashtags and highlight_words in English. If the video is in Hindi or Urdu,
   you may write them the way people type Hindi and Urdu in Roman letters (Hinglish: "yaar ye kya ho gaya", "bhai ne ye kya bol diya"), never

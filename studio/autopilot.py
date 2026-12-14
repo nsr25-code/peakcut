@@ -364,9 +364,9 @@ def ensure_freefire_creator() -> dict:
                 found["daily_cap"] = 2
                 found["max_clips"] = 4
                 updated = True
-            if found.get("min_len") != 14 or found.get("max_len") != 20:
-                found["min_len"] = 14
-                found["max_len"] = 20
+            if found.get("min_len") != 12 or found.get("max_len") != 18:
+                found["min_len"] = 12
+                found["max_len"] = 18
                 updated = True
             if found.get("post_gap_min") != 105:
                 found["post_gap_min"] = 105
@@ -386,8 +386,8 @@ def ensure_freefire_creator() -> dict:
             "style": "bounce",
             "layout": "zoom",
             "captions": True,
-            "min_len": 14,
-            "max_len": 20,
+            "min_len": 12,
+            "max_len": 18,
             "max_clips": 4,
             "min_score": 90,
             "autopost": True,
@@ -776,7 +776,19 @@ def _queue_channel_target(target: str, uid: str, state: dict, processed: set, po
         return False
 
     winner_kws, recent_titles = _winner_keywords(account_id, posts_data)
-    candidates.sort(key=lambda item: _score_with_feedback(item, base_score_fn, winner_kws, recent_titles), reverse=True)
+    prev_ff_clutch = is_ff and bool(recent_titles) and any(
+        k in recent_titles[0] for k in ("clutch", "1v4", "headshot", "awm", "grandmaster", "booyah")
+    )
+
+    def _rank_candidate(item: dict) -> float:
+        sc = _score_with_feedback(item, base_score_fn, winner_kws, recent_titles)
+        if prev_ff_clutch:
+            tl = (item.get("title") or "").lower()
+            if any(k in tl for k in ("funny", "prank", "troll", "noob", "story", "bhoot", "fail", "laugh")):
+                sc *= 1.45
+        return sc
+
+    candidates.sort(key=_rank_candidate, reverse=True)
     best = candidates[0]
     vid, title, views = best["id"], best["title"], best.get("views", 0)
     source_name = best.get("source_label", "Trending")
@@ -790,8 +802,8 @@ def _queue_channel_target(target: str, uid: str, state: dict, processed: set, po
                 "style": "bounce",
                 "layout": "zoom",
                 "captions": True,
-                "min_len": 14 if is_ff else 11,
-                "max_len": 20 if is_ff else 15,
+                "min_len": 12 if is_ff else 11,
+                "max_len": 18 if is_ff else 15,
                 "max_clips": 3,
                 "auto_clips": True,
                 "game": game_name,

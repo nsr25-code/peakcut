@@ -125,7 +125,7 @@ def geometry(src_w, src_h, layout):
     if layout in ("crop", "gameplay"):
         return layout, fg_h, 300, 1300
     if layout == "zoom":
-        return layout, fg_h, max(195, top - 125), 1480
+        return layout, fg_h, max(195, top - 125), 1410
     return layout, fg_h, max(230, top - 190), min(1640, top + fg_h + 180)
 
 
@@ -176,8 +176,8 @@ def _pick_vote_badge_text(hook: str) -> str:
         return "W OR L? COMMENT YOUR VOTE"
 
 
-def _vote_badge_events(hook, dur, y=1560):
-    """The floating debate pill: prompts viewers to comment their vote or rating, boosting comments & algorithm score."""
+def _vote_badge_events(hook, dur, y=1555, end_at=None):
+    """The floating debate pill: prompts viewers to comment their vote or rating without blocking mobile Shorts UI."""
     text = _pick_vote_badge_text(hook)
     f, size = _Font.get(VOTE_BADGE["font"]), VOTE_BADGE["size"]
     tw = f.width(text, size)
@@ -194,7 +194,10 @@ def _vote_badge_events(hook, dur, y=1560):
            f"l {n(x0 + r)} {n(y1)} b {n(x0)} {n(y1)} {n(x0)} {n(y1)} {n(x0)} {n(y1 - r)} "
            f"l {n(x0)} {n(y0 + r)} b {n(x0)} {n(y0)} {n(x0)} {n(y0)} {n(x0 + r)} {n(y0)}")
     badge_start = min(1.2, max(0.4, dur * 0.08))
-    badge_end = max(badge_start + 1.0, dur)
+    raw_end = end_at if end_at is not None else dur
+    badge_end = min(dur, max(badge_start + 1.0, raw_end))
+    if badge_end <= badge_start + 0.5:
+        return []
     span = f"{_ts(badge_start)},{_ts(badge_end)}"
     ev = [f"Dialogue: 3,{span},Badge,,0,0,0,,{{\\an7\\pos(0,0)\\fad(350,250)\\c&H{VOTE_BADGE['box']}&\\1a&H18&\\p1}}{box}{{\\p0}}"]
     cy = y - f.cap_shift(size)
@@ -261,11 +264,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     dur = end - start
     ev = _hook_events(_clean(hook), dur, hook_y)
+    ev += _progress_bar_events(dur, bar_y)
+    show_cta = dur >= 8.0
     if show_vote and dur >= 6.0:
-        ev += _vote_badge_events(_clean(hook), dur, y=1755)
-    if not loop:
-        ev += _progress_bar_events(dur, bar_y)
-        ev += _end_cta_events(dur, y=1525)
+        vote_end = (dur - 2.55) if show_cta else dur
+        ev += _vote_badge_events(_clean(hook), dur, y=1555, end_at=vote_end)
+    if show_cta:
+        ev += _end_cta_events(dur, y=1555)
     f = _Font.get(st["font"])
     inside = [dict(w, w=_clean(w["w"])) for w in words if w["s"] >= start - 0.05 and w["s"] < end]
     inside = sorted((w for w in inside if w["w"]), key=lambda w: w["s"])
@@ -492,7 +497,7 @@ def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layo
     if vo_idx is not None:
         vo_end = vo_info[1]
         a_voice = (
-            f"[a_src]volume=0.20:enable='between(t\\,0\\,{vo_end:.2f})'[a_duck];"
+            f"[a_src]volume=0.35:enable='between(t\\,0\\,{vo_end:.2f})'[a_duck];"
             f"[{vo_idx}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{vo_end:.2f},asetpts=PTS-STARTPTS,volume=1.35[a_vo];"
             f"[a_duck][a_vo]amix=inputs=2:duration=first:normalize=0[a_main];"
         )
@@ -625,23 +630,8 @@ def render_compilation(clip_paths: list[Path], out_dir: Path, name: str) -> dict
             )
             concat_inputs.append(f"[v{idx}][a{idx}]")
 
-        bgm_wav = None
-        try:
-            bgm_wav = bgm.generate_hype_bed(work / "bgm.wav", total_dur, cut_times=tuple(cut_times))
-        except Exception:
-            bgm_wav = None
-
-        if bgm_wav:
-            inputs.extend(["-i", "bgm.wav"])
-            a_tail = (
-                "concat=n=3:v=1:a=1[vc][ac_raw];"
-                "[3:a:0]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.14[bgm_v];"
-                "[ac_raw]asplit=2[a_dry][a_sc];"
-                "[bgm_v][a_sc]sidechaincompress=threshold=0.04:ratio=6:attack=15:release=250[bgm_d];"
-                "[a_dry][bgm_d]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[ac]"
-            )
-        else:
-            a_tail = "concat=n=3:v=1:a=1[vc][ac_raw];[ac_raw]loudnorm=I=-14:TP=-1.5:LRA=11[ac]"
+        # Source clips already include sidechained BGM; normalize cleanly without double-beat overlap.
+        a_tail = "concat=n=3:v=1:a=1[vc][ac_raw];[ac_raw]acompressor=threshold=-18dB:ratio=3:attack=5:release=60,loudnorm=I=-14:TP=-1.5:LRA=11[ac]"
 
         fc = ";".join(filters) + ";" + "".join(concat_inputs) + a_tail
         base = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", fc,

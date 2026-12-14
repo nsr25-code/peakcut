@@ -8,12 +8,12 @@ from . import media
 
 VOICE = "en-IN-PrabhatNeural"
 VOICE_US = "en-US-GuyNeural"
-RATE = "+18%"
+RATE = "+24%"
 PITCH = "+2Hz"
 
 
 def clean_hook_text(text: str, fallback: str = "") -> str:
-    """Turn a clip vo_hook or title into a clean, natural 5-9 word spoken line without emojis/hashtags."""
+    """Turn a clip vo_hook or title into a punchy 3-6 word spoken line without emojis/hashtags."""
     raw = str(text or "").strip() or str(fallback or "").strip()
     if not raw:
         return ""
@@ -23,8 +23,8 @@ def clean_hook_text(text: str, fallback: str = "") -> str:
     words = s.split()
     if len(words) < 3:
         return ""
-    if len(words) > 9:
-        s = " ".join(words[:9])
+    if len(words) > 6:
+        s = " ".join(words[:6])
     return s
 
 
@@ -55,8 +55,8 @@ async def _synth_async(text: str, out_mp3: Path, voice: str = VOICE) -> tuple[fl
     return dur, words
 
 
-def synthesize_intro_hook(text: str, out_mp3: Path, max_sec: float = 3.1, voice: str | None = None) -> tuple[Path, float, list] | None:
-    """Synthesize a crisp 2-3s voiceover MP3 + word timings; returns None on failure/offline."""
+def synthesize_intro_hook(text: str, out_mp3: Path, max_sec: float = 1.75, voice: str | None = None) -> tuple[Path, float, list] | None:
+    """Synthesize a crisp 1.2-1.75s voiceover MP3 + word timings; returns None on failure/offline."""
     clean = clean_hook_text(text)
     if not clean:
         return None
