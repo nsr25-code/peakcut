@@ -1,4 +1,5 @@
 """Post queue: decides when each finished clip goes to which account, posts it, and tracks views."""
+import re
 import secrets
 import threading
 import time
@@ -6,7 +7,7 @@ from pathlib import Path
 
 import json
 
-from . import accounts, alerts, auth, config, creators, ctx, jobs, live
+from . import accounts, alerts, auth, config, creators, ctx, jobs, live, render
 
 _lock = threading.RLock()
 _FILE = config.DATA_DIR / "posts.json"
@@ -59,8 +60,36 @@ def _mirror(p):
         jobs.save(job)
 
 
-DAILY_SLOTS = [(7, 30), (11, 30), (15, 30), (19, 30)]
-DAILY_CAP = 4
+GTA_ACCOUNT_ID = "yt_UC5Ds3s_ijysctdQIULSRxOQ"
+GTA_SLOTS = [(1, 30), (5, 30)]        # US audience prime hours: 3:00 PM EST & 7:00 PM EST (IST)
+DAILY_SLOTS = [(15, 30), (19, 30)]    # India audience prime hours: 3:30 PM & 7:30 PM IST
+DAILY_CAP = 2
+
+
+def slots_for(account_id: str) -> list[tuple[int, int]]:
+    """Return fixed daily publish slots (IST) matching the channel's target audience."""
+    return GTA_SLOTS if account_id == GTA_ACCOUNT_ID else DAILY_SLOTS
+_auth_alert_at: dict = {}
+
+
+def _notify_auth_expired(uid: str, account_name: str):
+    now = time.time()
+    key = f"{uid}:{account_name}"
+    if now - _auth_alert_at.get(key, 0.0) < 3600:
+        return
+    _auth_alert_at[key] = now
+    try:
+        from . import notices
+        notices.add(uid, "account", f"Reconnect YouTube: {account_name}",
+                    "YouTube sign-in expired. Open Connected apps to reconnect.", "/app/settings/apps")
+    except Exception:
+        pass
+    try:
+        alerts.notify(f"YouTube sign-in expired for {account_name}. Reconnect in Settings -> Connected apps.", kind="account")
+    except Exception:
+        pass
+
+
 DAILY_YOUTUBE_UPLOADS = 12
 
 
@@ -82,20 +111,18 @@ def _is_slot_occupied(account_id: str, slot_timestamp: float, margin_seconds: in
     return False
 
 
-def _next_slot(account_id, gap_min=105, cap=4):
-    """Strict Per-Day Fixed Slot Allocator (07:30 AM to 07:30 PM):
-    4 fixed daily slots:
-      Slot 1: 07:30 AM (7, 30)
-      Slot 2: 11:30 AM (11, 30)
-      Slot 3: 03:30 PM (15, 30)
-      Slot 4: 07:30 PM (19, 30)
+def _next_slot(account_id, gap_min=105, cap=DAILY_CAP):
+    """Strict Per-Day Fixed Peak Slot Allocator (03:30 PM & 07:30 PM IST):
+    2 fixed daily peak slots:
+      Slot 1: 03:30 PM (15, 30)
+      Slot 2: 07:30 PM (19, 30)
 
     1. Checks dates sequentially starting from today onwards.
-    2. If Date D ALREADY has >= cap (4) posts for this account, it is 100% full; skip to Date D+1.
+    2. If Date D ALREADY has >= cap (2) posts for this account, it is 100% full; skip to Date D+1.
     3. Any occupied slot on this account is SKIPPED to prevent duplicate/same-time scheduling.
     4. If target_date is today and a slot's time has already passed in real-time, it is skipped.
     5. Picks the FIRST unoccupied valid slot.
-    6. Only when all 4 slots for Date D are completely full does it move to Date D+1.
+    6. Only when all daily slots for Date D are completely full does it move to Date D+1.
     """
     import datetime
     now = time.time()
@@ -115,7 +142,7 @@ def _next_slot(account_id, gap_min=105, cap=4):
         if len(day_posts) >= cap:
             continue
 
-        for h, m in DAILY_SLOTS:
+        for h, m in slots_for(account_id):
             slot_t = time.mktime((target_date.year, target_date.month, target_date.day, h, m, 0, 0, 0, -1))
             # If today and slot time has already passed in real-time (with 2m buffer), cannot schedule in past
             if target_date == start_date and slot_t <= now + 120:
@@ -167,14 +194,16 @@ def _update_schedule_state():
 
         state = {
             "daily_cap": DAILY_CAP,
-            "window": "07:30 AM to 07:30 PM",
-            "rolling_buffer_rule": "Rolling 48-Hour Fresh Buffer: Today + Tomorrow. Keeps channel 100% active while ensuring fresh viral trends publish within 24-48 hours!",
+            "window": "GTA (US): 01:30 AM & 05:30 AM IST | Free Fire (IN): 03:30 PM & 07:30 PM IST",
+            "rolling_buffer_rule": "Rolling 48-Hour Fresh Peak Buffer: Today + Tomorrow (2 peak Shorts/day per channel).",
             "current_buffer_window": f"{buffer_start} to {buffer_end}",
             "slots": [
-                {"slot": 1, "time": "07:30 AM", "hour": 7, "minute": 30},
-                {"slot": 2, "time": "11:30 AM", "hour": 11, "minute": 30},
-                {"slot": 3, "time": "03:30 PM", "hour": 15, "minute": 30},
-                {"slot": 4, "time": "07:30 PM", "hour": 19, "minute": 30}
+                {"slot": 1, "time": "03:30 PM", "hour": 15, "minute": 30},
+                {"slot": 2, "time": "07:30 PM", "hour": 19, "minute": 30}
+            ],
+            "gta_us_slots": [
+                {"slot": 1, "time": "01:30 AM IST (3:00 PM EST)", "hour": 1, "minute": 30},
+                {"slot": 2, "time": "05:30 AM IST (7:00 PM EST)", "hour": 5, "minute": 30}
             ],
             "channels": accounts_data,
             "updated_at": now,
@@ -216,7 +245,8 @@ def enqueue(job, clip, account_ids, now=False) -> list:
                  "account": aid, "account_name": acc["name"], "platform": acc["platform"], "status": "scheduled",
                  "due_at": due, "target_publish_at": due, "scheduled_publish_at": due, "created": time.time(),
                  "title": clip.get("title") or clip.get("hook") or "Clip",
-                 "score": clip.get("score", 0), "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
+                 "score": clip.get("score", 0), "style": clip.get("style", ""), "category": clip.get("category", ""),
+                 "tries": 0, "url": "", "remote_id": "", "error": None, "views": None}
             _posts.append(p)
             made.append(p)
         _save()
@@ -269,10 +299,53 @@ def on_job_done(job):
     # Sort highest virality score first
     qualified.sort(key=lambda x: int(x.get("score") or 0), reverse=True)
 
-    # Only take up to DAILY_CAP (4) clips per day batch
+    # When >= 3 strong clips qualify, stitch the climax of the top 3 into a compilation Short
     cap = int(c.get("daily_cap", DAILY_CAP))
-    to_schedule = qualified[:cap]
-    for extra in qualified[cap:]:
+    comp_clip = None
+    if len(qualified) >= 3 and cap >= 2 and not any(cl.get("is_compilation") for cl in raw_clips):
+        comp_paths = [Path(job["dir"]) / "clips" / k["file"] for k in qualified[:3] if k.get("file")]
+        if len(comp_paths) == 3 and all(p.is_file() for p in comp_paths):
+            comp_id = f"comp_{secrets.token_hex(4)}"
+            try:
+                comp_res = render.render_compilation(comp_paths, Path(job["dir"]) / "clips", comp_id)
+            except Exception as ce:
+                print(f"[Posting] Compilation build skipped cleanly: {ce}", flush=True)
+                comp_res = None
+            if comp_res:
+                base_title = re.sub(r"\s*#shorts\b", "", str(qualified[0].get("title") or qualified[0].get("hook") or "Insane Moments"), flags=re.I).strip()
+                comp_title = f"Top 3: {base_title}"
+                if len(comp_title) > 41:
+                    comp_title = comp_title[:41].rsplit(" ", 1)[0].strip()
+                comp_title = f"{comp_title} 🔥 #Shorts"
+                comp_clip = {
+                    "id": comp_id,
+                    "start": qualified[0].get("start", 0),
+                    "end": qualified[0].get("end", 27),
+                    "score": int(qualified[0].get("score") or 90),
+                    "title": comp_title,
+                    "hook": "TOP 3 MOMENTS",
+                    "description": qualified[0].get("description", ""),
+                    "hashtags": list(qualified[0].get("hashtags") or []),
+                    "style": qualified[0].get("style", "bounce"),
+                    "category": "compilation",
+                    "is_compilation": True,
+                    "file": comp_res["file"],
+                    "cover": comp_res["cover"],
+                    "layout": comp_res.get("layout", "zoom"),
+                    "status": "done",
+                    "posts": {},
+                }
+                job.setdefault("clips", []).append(comp_clip)
+                creators.log(c["id"], f"Built Top-3 Compilation Short ({comp_clip['score']}%): {comp_title}")
+
+    if comp_clip:
+        to_schedule = [comp_clip] + qualified[:cap - 1]
+        discard_list = qualified[cap - 1:]
+    else:
+        to_schedule = qualified[:cap]
+        discard_list = qualified[cap:]
+
+    for extra in discard_list:
         _delete_clip_files(job, extra)
         extra.update(status="discarded", file="", cover="")
     jobs.save(job)
@@ -295,7 +368,8 @@ def on_job_done(job):
                     "account_name": acc["name"], "platform": acc["platform"], "status": "scheduled",
                     "due_at": slot_t, "target_publish_at": slot_t, "scheduled_publish_at": slot_t,
                     "created": time.time(), "title": clip.get("title") or clip.get("hook") or "Clip",
-                    "score": clip.get("score", 0), "tries": 0, "url": "", "remote_id": "", "error": None, "views": None
+                    "score": clip.get("score", 0), "style": clip.get("style", ""), "category": clip.get("category", ""),
+                    "tries": 0, "url": "", "remote_id": "", "error": None, "views": None
                 }
                 _posts.append(p)
                 _mirror(p)
@@ -348,11 +422,11 @@ def _post(p):
         target_slot = p.get("target_publish_at") or p.get("scheduled_publish_at") or p.get("due_at")
         publish_time = target_slot if target_slot and target_slot > time.time() + 60 else None
         if acc["platform"] == "youtube":
-            rid, url = accounts.youtube_upload(acc, path, title, cap + "\n\n#Shorts", clip.get("hashtags", []), creator["privacy"], publish_at=publish_time)
+            rid, url = accounts.youtube_upload(acc, path, title, cap + "\n\n#Shorts #shortsfeed", clip.get("hashtags", []), creator["privacy"], publish_at=publish_time)
             if rid:
                 try:
                     game_type = creator.get("game", "")
-                    comment_text = accounts.generate_engaging_comment(title, game_type)
+                    comment_text = p.get("comment") or clip.get("comment") or accounts.generate_engaging_comment(title, game_type)
                     p["comment"] = comment_text
                     if not publish_time or publish_time <= time.time():
                         res = accounts.youtube_post_comment(acc, rid, comment_text)
@@ -372,10 +446,16 @@ def _post(p):
             creators.log(p["creator"], f"Cloud-Scheduled on {acc['name']} for {dt_str}: {title}")
         else:
             creators.log(p["creator"], f"Posted to {acc['name']}: {title}")
-        # Large .mp4 video is now permanently published/scheduled on YouTube Shorts: clean up local mp4 to save disk space
+        # Large .mp4 video is now permanently published/scheduled: clean up local mp4 only when no other account still awaits it
         try:
-            path.unlink(missing_ok=True)
-            path.with_suffix(".ass").unlink(missing_ok=True)
+            still_waiting = any(
+                other.get("job") == p["job"] and other.get("clip") == p["clip"]
+                and other.get("id") != p["id"] and other.get("status") in OPEN
+                for other in _posts
+            )
+            if not still_waiting:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".ass").unlink(missing_ok=True)
         except Exception:
             pass
     except Exception as e:  # noqa: BLE001
@@ -389,7 +469,12 @@ def _post(p):
         elif "quotaexceeded" in err_str or "rate limit" in err_str:
             # Daily quota limit: resume in 1 hour without corrupting target slot time!
             p.update(status="scheduled", retry_at=time.time() + 3600)
-            creators.log(p["creator"], f"YouTube daily quota limit reached, will resume in 1h: {title}")
+            creators.log(p["creator"], f"YouTube daily quota limit reached, will resume in 1h: {p.get('title', '')}")
+        elif "invalid_grant" in err_str or "expired or revoked" in err_str:
+            # Token expired: keep scheduled and preserve clip files until user reconnects YouTube
+            p.update(status="scheduled", retry_at=time.time() + 300)
+            creators.log(p["creator"], f"YouTube sign-in expired for {p['account_name']}: reconnect in Settings -> Connected apps")
+            _notify_auth_expired(p.get("user"), p.get("account_name"))
         elif p["tries"] < 5 and clip and acc:
             p.update(status="scheduled", retry_at=time.time() + 300)
         else:
@@ -398,9 +483,6 @@ def _post(p):
             alerts.notify(f"post failed on {p['account_name']} ({p['title']}): {p['error'][:200]}", kind="post")
     _save()
     _mirror(p)
-
-
-DAILY_YOUTUBE_UPLOADS = 12
 
 
 def _yt_uploaded_today_count(account_id=None):
@@ -462,14 +544,15 @@ def _run():
                         continue
                     c = creators.get(p.get("creator")) or {}
                     game_type = c.get("game", "")
-                    comment_text = p.get("comment") or accounts.generate_engaging_comment(p.get("title", ""), game_type)
+                    clip_job = jobs.get(p.get("job")) or {}
+                    clip_obj = next((k for k in clip_job.get("clips", []) if k.get("id") == p.get("clip")), None) or {}
+                    comment_text = p.get("comment") or clip_obj.get("comment") or accounts.generate_engaging_comment(p.get("title", ""), game_type)
                     res = accounts.youtube_post_comment(acc, p["remote_id"], comment_text)
-                    with _lock:
-                        p["comment_posted"] = True
-                        if res:
-                            p["comment"] = comment_text
-                    _save()
                     if res:
+                        with _lock:
+                            p["comment_posted"] = True
+                            p["comment"] = comment_text
+                        _save()
                         creators.log(p.get("creator", ""), f"Auto-posted engaging comment on now-live video: {comment_text[:50]}")
             except Exception as ce:
                 print(f"[YouTube] Auto-comment note for {p.get('remote_id')}: {ce}", flush=True)
@@ -491,12 +574,87 @@ def _stats_for(recent):
                 p["views"] = v
 
 
+def _rescue_dead_titles(posts_list: list):
+    """Refresh title once on public Shorts still under 5 views after 48 hours."""
+    from . import brain
+    now = time.time()
+    rescued = 0
+    for p in posts_list:
+        if rescued >= 2:
+            break
+        if p.get("status") != "posted" or p.get("platform") != "youtube" or not p.get("remote_id"):
+            continue
+        if p.get("title_rescued"):
+            continue
+        pub_t = p.get("target_publish_at") or p.get("scheduled_publish_at") or p.get("posted_at") or 0
+        age = now - pub_t
+        if not (48 * 3600 <= age <= 10 * 86400):
+            continue
+        if (p.get("views") if p.get("views") is not None else 999) >= 5:
+            continue
+        acc = accounts.get(p.get("account"))
+        if not acc:
+            continue
+        c = creators.get(p.get("creator")) or {}
+        old_title = p.get("title") or ""
+        try:
+            new_title = brain.rescue_title(old_title, c.get("game", ""))
+            if new_title and accounts.youtube_update_title(acc, p["remote_id"], new_title):
+                p["old_title"] = old_title
+                p["title"] = new_title
+                p["title_rescued"] = True
+                rescued += 1
+                creators.log(p.get("creator", ""), f"48h Title Rescue ({p.get('views')} views): {old_title} -> {new_title}")
+        except Exception:  # noqa: BLE001
+            p["title_rescued"] = True
+
+
+def _cleanup_dead_zero_view_shorts(posts_list: list, max_updates: int = 5) -> int:
+    """Unlist Shorts still sitting at 0 views > 21 days after publish so fresh Shorts keep time to hit the shelf."""
+    now = time.time()
+    unlisted = 0
+    for p in posts_list:
+        if unlisted >= max_updates:
+            break
+        if p.get("status") != "posted" or p.get("platform") != "youtube" or not p.get("remote_id"):
+            continue
+        if p.get("unlisted_dead"):
+            continue
+        pub_t = p.get("target_publish_at") or p.get("scheduled_publish_at") or p.get("posted_at") or 0
+        if now - pub_t < 21 * 86400:
+            continue
+        if p.get("views") != 0:
+            continue
+        acc = accounts.get(p.get("account"))
+        if not acc:
+            continue
+        try:
+            # Verify live view count one last time right before unlisting to prevent stale local cache mistakes
+            live_map = accounts.youtube_views(acc, [p["remote_id"]])
+            live_v = live_map.get(p["remote_id"])
+            if live_v is None:
+                continue
+            p["views"] = live_v
+            if live_v > 0:
+                continue
+            if accounts.youtube_set_privacy(acc, p["remote_id"], "unlisted"):
+                p["unlisted_dead"] = True
+                unlisted += 1
+                creators.log(p.get("creator", ""), f"Unlisted dead >7d 0-view Short to polish channel page: {p.get('title')}")
+        except Exception:  # noqa: BLE001
+            pass
+    return unlisted
+
+
 def _stats():
     while True:
         for uid in {p.get("user") for p in _posts if p.get("user")}:
             try:
                 with ctx.as_user(uid):
-                    _stats_for([p for p in _mine() if p["status"] == "posted" and time.time() - p["posted_at"] < 14 * 86400])
+                    mine = _mine()
+                    _stats_for([p for p in mine if p["status"] == "posted" and time.time() - p["posted_at"] < 14 * 86400])
+                    _rescue_dead_titles(mine)
+                    _cleanup_dead_zero_view_shorts(mine)
             except Exception:  # noqa: BLE001
                 pass
         _save()

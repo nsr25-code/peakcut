@@ -28,11 +28,12 @@ GTA_SCOUT_CHANNELS = [
     {"name": "Jelly", "url": "https://www.youtube.com/@Jelly/videos"},
     {"name": "Whatever57010", "url": "https://www.youtube.com/@whatever57010/videos"},
     {"name": "TGG", "url": "https://www.youtube.com/@TGG_/videos"},
-    {"name": "Techno Gamerz", "url": "https://www.youtube.com/@technogamerzofficial/videos"},
+    {"name": "GrayStillPlays", "url": "https://www.youtube.com/@GrayStillPlays/videos"},
+    {"name": "Slogo", "url": "https://www.youtube.com/@slogo/videos"},
 ]
 
 GTA_SCOUT_QUERIES = [
-    "ytsearch10:GTA 6 latest news gameplay leaks viral",
+    "ytsearch10:GTA 6 gameplay chaos funny moments 2026",
     "ytsearch10:GTA 5 impossible stunt race challenge viral",
     "ytsearch10:GTA 5 funniest fails and police escapes",
 ]
@@ -42,12 +43,14 @@ FF_SCOUT_CHANNELS = [
     {"name": "Desi Gamers", "url": "https://www.youtube.com/@DesiGamers_/videos"},
     {"name": "Gyan Gaming", "url": "https://www.youtube.com/@GyanGaming/videos"},
     {"name": "Raistar", "url": "https://www.youtube.com/@raistar/videos"},
-    {"name": "Nobru", "url": "https://www.youtube.com/@Nobru/videos"},
+    {"name": "Badge 99", "url": "https://www.youtube.com/@Badge99/videos"},
+    {"name": "Tonde Gamer", "url": "https://www.youtube.com/@TondeGamer/videos"},
 ]
 
 FF_SCOUT_QUERIES = [
     "ytsearch10:Free Fire 1v4 clutch headshot montage 2026",
-    "ytsearch10:Free Fire new update event tournament highlights",
+    "ytsearch10:Free Fire Sheru Bhai funny gameplay story Hindi",
+    "ytsearch10:Free Fire noob vs pro funny prank story Hindi",
     "ytsearch10:Free Fire grandmaster rank push funny moments",
 ]
 
@@ -88,7 +91,10 @@ def get_intelligence() -> dict:
 
 def get_top_leads(game_type: str = "gta", limit: int = 3) -> list:
     """Returns top pre-researched video leads ready for immediate clipping."""
+    from . import autopilot
     data = _read_data()
+    if time.time() - float(data.get("last_scouted_at") or 0) > 12 * 3600:
+        return []
     leads = data.get("hot_leads", {}).get(game_type, [])
     # Filter out already processed
     state_file = config.DATA_DIR / "autopilot.json"
@@ -99,12 +105,22 @@ def get_top_leads(game_type: str = "gta", limit: int = 3) -> list:
             processed = set(st.get("processed_ids", []))
         except Exception:
             pass
-    return [l for l in leads if l.get("id") not in processed][:limit]
+    check = autopilot.is_freefire_video if game_type == "freefire" else autopilot.is_gta_video
+    return [
+        l for l in leads
+        if l.get("id") not in processed
+        and l.get("date_known")
+        and float(l.get("days_ago") or 99) <= 10.0
+        and check(l.get("title", ""))
+    ][:limit]
 
 
 def _fetch_candidates(url_or_query: str, game_type: str, limit: int = 5) -> list:
-    """Lightweight metadata fetch using yt-dlp flat-playlist mode."""
-    cmd = [sys.executable, "-m", "yt_dlp", "--flat-playlist", "-I", f"1:{limit}", "--dump-json", url_or_query]
+    """Lightweight metadata fetch using yt-dlp flat-playlist mode with fresh search enforcement."""
+    from . import autopilot
+    target_url = autopilot.fresh_search_url(url_or_query) if str(url_or_query).lower().startswith("ytsearch") else url_or_query
+    check = autopilot.is_freefire_video if game_type == "freefire" else autopilot.is_gta_video
+    cmd = [sys.executable, "-m", "yt_dlp", "--flat-playlist", "-I", f"1:{limit}", "--dump-json", target_url]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace")
         if r.returncode != 0:
@@ -116,26 +132,32 @@ def _fetch_candidates(url_or_query: str, game_type: str, limit: int = 5) -> list
                 continue
             try:
                 d = json.loads(line)
+                if d.get("availability") in ("subscriber_only", "needs_auth", "private"):
+                    continue
                 vid = d.get("id")
                 title = d.get("title", "")
+                desc = d.get("description", "")
                 dur = float(d.get("duration") or 0)
-                if not vid or (dur > 0 and (dur < 240 or dur > 2400)):
+                matched = autopilot.is_freefire_video(title, desc) if game_type == "freefire" else check(title)
+                if not vid or not matched or (dur > 0 and (dur < 240 or dur > 2400)):
                     continue
                 ud = str(d.get("upload_date") or "")
+                date_known = False
                 days_ago = 14.0
                 if len(ud) == 8:
                     try:
                         days_ago = max(1.0, float((datetime.datetime.now() - datetime.datetime.strptime(ud, "%Y%m%d")).days))
+                        date_known = True
                     except Exception:
                         pass
                 views = int(d.get("view_count") or 0)
-                # View Velocity calculation
                 velocity = round(views / (days_ago ** 0.6), 1)
                 items.append({
                     "id": vid,
                     "title": title,
                     "views": views,
-                    "days_ago": round(days_ago, 1),
+                    "days_ago": round(days_ago, 2),
+                    "date_known": date_known,
                     "velocity": velocity,
                     "channel": d.get("uploader") or d.get("channel") or "",
                     "url": f"https://www.youtube.com/watch?v={vid}",
@@ -168,33 +190,28 @@ def scout_idle_trends():
     data["scouted_date"] = today_str
     _write_data(data)
 
-    # 1. Scout GTA Candidates
+    from . import autopilot
+    # 1. Scout GTA Candidates (verified real upload date <= 10 days!)
     gta_leads = []
     for ch in random.sample(GTA_SCOUT_CHANNELS, min(3, len(GTA_SCOUT_CHANNELS))):
         gta_leads.extend(_fetch_candidates(ch["url"], "gta", limit=4))
     for q in random.sample(GTA_SCOUT_QUERIES, min(2, len(GTA_SCOUT_QUERIES))):
         gta_leads.extend(_fetch_candidates(q, "gta", limit=4))
+    gta_leads = autopilot.enrich_and_filter_fresh(gta_leads, game_type="gta", max_age_days=10.0)
+    for it in gta_leads:
+        it["velocity"] = round(autopilot.gta_public_demand_score(it), 1)
+    top_gta = sorted(gta_leads, key=lambda x: -x["velocity"])[:8]
 
-    # Deduplicate & Sort GTA by Velocity
-    gta_unique = {}
-    for item in gta_leads:
-        if item["id"] not in gta_unique or item["velocity"] > gta_unique[item["id"]]["velocity"]:
-            gta_unique[item["id"]] = item
-    top_gta = sorted(gta_unique.values(), key=lambda x: -x["velocity"])[:8]
-
-    # 2. Scout Free Fire Candidates
+    # 2. Scout Free Fire Candidates (verified real upload date <= 10 days!)
     ff_leads = []
     for ch in random.sample(FF_SCOUT_CHANNELS, min(3, len(FF_SCOUT_CHANNELS))):
         ff_leads.extend(_fetch_candidates(ch["url"], "freefire", limit=4))
     for q in random.sample(FF_SCOUT_QUERIES, min(2, len(FF_SCOUT_QUERIES))):
         ff_leads.extend(_fetch_candidates(q, "freefire", limit=4))
-
-    # Deduplicate & Sort Free Fire by Velocity
-    ff_unique = {}
-    for item in ff_leads:
-        if item["id"] not in ff_unique or item["velocity"] > ff_unique[item["id"]]["velocity"]:
-            ff_unique[item["id"]] = item
-    top_ff = sorted(ff_unique.values(), key=lambda x: -x["velocity"])[:8]
+    ff_leads = autopilot.enrich_and_filter_fresh(ff_leads, game_type="freefire", max_age_days=10.0)
+    for it in ff_leads:
+        it["velocity"] = round(autopilot.freefire_public_demand_score(it), 1)
+    top_ff = sorted(ff_leads, key=lambda x: -x["velocity"])[:8]
 
     # 3. Trending Topics Summary
     topics = [

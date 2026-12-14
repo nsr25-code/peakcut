@@ -22,6 +22,17 @@ log = logging.getLogger("peakcut.healer")
 _RUNNING = False
 _THREAD = None
 _CHECK_INTERVAL = 25  # Run self-healing loop every 25 seconds
+_LAST_REQUEUE_AT = 0.0
+_TRANSIENT_ERR_MARKERS = (
+    "getaddr", "not a bot", "confirm you", "sign in to confirm",
+    "timed out", "temporary failure", "connectionreset", "remote end closed",
+    "page needs to be reloaded", "transporterror", "http error 429",
+)
+
+
+def _is_transient_error(err_text: str) -> bool:
+    low = (err_text or "").lower()
+    return any(m in low for m in _TRANSIENT_ERR_MARKERS)
 
 
 def _read_posts():
@@ -42,9 +53,11 @@ def heal_failed_jobs():
 
     from . import autopilot
 
+    global _LAST_REQUEUE_AT
     ap_state = autopilot._read_state()
     processed_ids = set(ap_state.get("processed_ids", []))
     needs_requeue = False
+    saw_transient = False
 
     for jpath in base_users.glob("*/creators/*/videos/*/job.json"):
         try:
@@ -89,9 +102,22 @@ def heal_failed_jobs():
                         jobs.enqueue(job)
                         continue
 
-                # If unrecoverable download / bot-check error, cleanly discard and queue next viral video
+                transient = _is_transient_error(err_text)
+                if transient:
+                    saw_transient = True
+                if transient and int(job.get("_net_retries") or 0) < 1:
+                    print(f"[Self-Healer] Job {job.get('id')} hit transient network/bot error; retrying once...", flush=True)
+                    job["_net_retries"] = int(job.get("_net_retries") or 0) + 1
+                    job["status"] = "queued"
+                    job["error"] = None
+                    job["stage"] = "Retrying after transient network blip..."
+                    jobs.save(job)
+                    jobs.enqueue(job)
+                    continue
+
+                # Clean discard; only permanently blacklist non-transient video errors
                 print(f"[Self-Healer] Job {job.get('id')} failed with: {err_text[:80]}. Cleaning up & advancing candidate...", flush=True)
-                if vid_id:
+                if vid_id and not transient:
                     processed_ids.add(vid_id)
                     ap_state["processed_ids"] = list(processed_ids)
                     autopilot._save_state(ap_state)
@@ -108,6 +134,10 @@ def heal_failed_jobs():
             log.warning(f"Error inspecting job {jpath}: {e}")
 
     if needs_requeue and jobs.busy_count() == 0:
+        now = time.time()
+        if saw_transient and (now - _LAST_REQUEUE_AT < 45):
+            return
+        _LAST_REQUEUE_AT = now
         print("[Self-Healer] Triggering fresh candidate queue after self-healing failed job.", flush=True)
         autopilot.check_and_queue()
 
@@ -121,17 +151,24 @@ def heal_stuck_jobs():
     now = time.time()
     for jpath in base_users.glob("*/creators/*/videos/*/job.json"):
         try:
-            mtime = jpath.stat().st_mtime
+            jdir = jpath.parent
+            last_activity = jpath.stat().st_mtime
+            for sub in list(jdir.glob("*")) + list((jdir / "clips").glob("*")):
+                try:
+                    last_activity = max(last_activity, sub.stat().st_mtime)
+                except OSError:
+                    pass
             job = json.loads(jpath.read_text(encoding="utf-8"))
-            status = job.get("status")
+            jid = job.get("id")
+            mem_job = jobs.get(jid) if jid else None
+            target = mem_job or job
+            status = target.get("status")
 
-            if status in ("running", "downloading", "cutting") and (now - mtime > 600):
-                print(f"[Self-Healer] Job {job.get('id')} stuck for >10 mins in stage '{job.get('stage')}'. Auto-recovering...", flush=True)
-                # Re-queue the job to pick up from where it left off
-                job["status"] = "queued"
-                job["stage"] = "Recovered from freeze, resuming..."
-                jobs.save(job)
-                jobs.enqueue(job)
+            if status in ("running", "downloading", "cutting") and (now - last_activity > 600):
+                print(f"[Self-Healer] Job {jid} stuck for >10 mins in stage '{target.get('stage')}'. Auto-recovering...", flush=True)
+                target["status"] = "queued"
+                target["stage"] = "Recovered from freeze, resuming..."
+                jobs.enqueue(target)
         except Exception:
             pass
 

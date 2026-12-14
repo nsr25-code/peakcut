@@ -25,9 +25,11 @@ SCHEMA = {
             "description": {"type": "STRING"},
             "hashtags": {"type": "ARRAY", "items": {"type": "STRING"}},
             "highlight_words": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "vo_hook": {"type": "STRING"},
+            "comment": {"type": "STRING"},
             "reason": {"type": "STRING"},
         },
-        "required": ["start", "end", "score", "hook", "title", "description", "hashtags", "reason"],
+        "required": ["start", "end", "score", "hook", "title", "description", "hashtags", "vo_hook", "comment", "reason"],
     },
 }
 
@@ -51,17 +53,18 @@ Most checks should return []. Only return a moment you would stop scrolling for.
 
 RULES = """
 Rules:
-- Each clip MUST be {min_len} to {max_len} seconds long (VIRAL GOLDEN RATIO: 22 to 35 seconds). Shorter, high-intensity clips (22-35s) maximize Average Percentage Viewed (>120%) and looping! Pick the natural length that gives explosive retention and leaves the viewer shocked, inspired, or entertained.
-- Start on the setup line, not mid-sentence. End right after the payoff, punchline, or reaction on the last word of a
-  complete sentence: never in the middle of a sentence or a thought. The clip must make sense on its own.
+- Each clip MUST be {min_len} to {max_len} seconds long (strictly stay inside {min_len}–{max_len}s). Tight, zero-filler pacing with a strong payoff keeps Average Percentage Viewed high! Cut right on the payoff so viewers loop seamlessly.
+- ACTION-FIRST 0-SECOND HOOK: Start right on or 0.5-1.0s before the shocking/funny action, kill, crash, or punchline—NEVER start with calm greetings, walking around, menu idle, or slow setup so viewers do not swipe away in the first 2 seconds. End right after the payoff, punchline, or reaction on the last word of a complete sentence: never in the middle of a sentence or a thought. The clip must make sense on its own.
 - Do not pick intros, sponsor reads, "like and subscribe", or dead air.
 - Skip weak moments. Fewer strong clips beat many weak ones. Return [] if nothing is worth clipping.
 - score: 0-100, the VIRALITY PERCENTAGE chance (0-100%). Be strict and discerning: assign 90-100 ONLY to extraordinary moments with insane hooks, high emotional intensity, shocking revelations, or explosive cliffhangers. Regular interesting moments should score 70-85.
 - hook: 2 to 4 words, ALL CAPS with an intense emoji, shown as big bold text on the video. MUST trigger extreme curiosity or shock (e.g., "WAIT TILL END 💀", "INSTANT REGRET 😱", "HOW IS THIS POSSIBLE 🤯", "HACKER OR GOD?! 🔥", "NO WAY HE SURVIVED"). NEVER use plain generic text.
-- title: ULTRA HIGH-CTR CURIOSITY TITLE (under 65 chars) + 1 reaction emoji + ALWAYS end with #Shorts (e.g. "He Really Did That?! 😱 #Shorts", "Raistar Hacker Ya God Reflex?! 💀 #Shorts", "99% People Missed This Part 🔥 #Shorts", "Worst Mistake In Free Fire History 🤯 #Shorts"). Provoke an intense urge to click and watch!
-- description: SEO-optimized description (2-3 sentences) with natural keywords, searchable phrasing, and a call-to-action for the viewer.
+- title: ULTRA HIGH-CTR SEARCHABLE TITLE (strictly under 52 chars so it never truncates on mobile) + 1 reaction emoji + ALWAYS end with #Shorts. Lead the first 3-4 words with a searchable game/creator/topic phrase ("GTA 6 Stunt", "DarkViperAU Chaos", "Raistar 1v4 Clutch", "Ajjubhai Free Fire", "GTA 5 5-Star Escape") combined with curiosity (e.g. "GTA 6 Stunt Gone Wrong?! 🤯 #Shorts", "Raistar 1v4 Hacker Clutch! 💀 #Shorts"). NEVER output vague pronoun-only titles like "He Actually Did It?!" or "Impossible Save!".
+- description: Search-SEO optimized description (2-3 sentences): put exact searchable game + action keywords naturally in sentence 1 for YouTube Search discovery, plus a short engaging CTA.
 - hashtags: 5 to 7 trending, SEO-rich hashtags without the # sign.
 - highlight_words: 3 to 6 single words spoken in the clip that carry the punch.
+- vo_hook: 1 punchy, specific 5-8 word spoken intro line (plain text, NO emojis, NO hashtags) teasing the exact climax/twist in this clip (e.g. "Nobody saw this 5-star police trap coming", "One shot left against a full squad"). NEVER repeat generic "Wait until you see this" lines! Use American English for GTA clips and crisp Roman Hinglish only for Hindi/Free Fire clips.
+- comment: 1 short, specific question (under 110 chars, 1 emoji) referencing the exact moment, move, or number in THIS clip to spark replies (natural American English for GTA; Hinglish for Free Fire).
 - Write hook, title, description, hashtags and highlight_words in English. If the video is in Hindi or Urdu,
   you may write them the way people type Hindi and Urdu in Roman letters (Hinglish: "yaar ye kya ho gaya", "bhai ne ye kya bol diya"), never
   in Devanagari or Urdu script. For any other language, write them in English.
@@ -83,8 +86,10 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 
 GAME_RULES = """
 This video/stream is {game}. Prioritize moments that match the highest global YouTube Shorts viewer demand:
-- Shocking fails, insane stunt completions, impossible clutches, hilarious glitches, 5-star police escapes, or explosive streamer reactions.
+- Shocking fails, hilarious story/prank drama, insane stunt completions, impossible 1v4 clutches, 5-star police escapes, or explosive streamer reactions.
+- Prefer fast comedy/story payoff or intense gameplay action over slow menu talk or news discussion.
 - The hook MUST be punchy and high-CTR, describing the crazy moment in 2-4 ALL CAPS words ("HOW DID HE SURVIVE?!", "IMPOSSIBLE STUNT", "POLICE CAUGHT HIM", "INSTANT REGRET", "HE ACTUALLY DID IT").
+- Always put the creator, character, or specific game hook (e.g. "GTA 6", "Mythpat", "TGG", "Raistar", "Ajjubhai", "1v4", "5-Star") directly in the title so viewers recognize it immediately.
 - Optimize title and hashtags ({tags}) for viral YouTube Shorts search demand.
 """
 
@@ -133,6 +138,8 @@ def _tidy(c, s, e, game=None):
         "description": roman.to_roman(_text(c.get("description"), 500)),
         "hashtags": [t for t in tags if t][:10],
         "highlight_words": [roman.to_roman(_text(h, 30)) for h in words][:8],
+        "vo_hook": roman.to_roman(_text(c.get("vo_hook"), 90)),
+        "comment": roman.to_roman(_text(c.get("comment"), 140)),
         "reason": _text(c.get("reason"), 250),
     }
 
@@ -358,7 +365,15 @@ def _game_rules(game):
         return ""
     tags = ", ".join(games.tags_of(game)) or "the game's own tags"
     # The creator types the game in themselves, so it is treated like any other text from outside.
-    return GAME_RULES.format(game=_safe(games.name_of(game) or str(game), 40), tags=tags)
+    base = GAME_RULES.format(game=_safe(games.name_of(game) or str(game), 40), tags=tags)
+    g_low = str(game).lower()
+    if "gta" in g_low or "grand theft auto" in g_low:
+        base += (
+            "\n- STRICT US AUDIENCE TARGETING: Write hook, vo_hook, title, description, hashtags, and comment "
+            "100% in natural American English (e.g., 'Wait till the last second!', '0:07 had me dying 💀'). "
+            "NEVER use Hindi/Hinglish words (no 'bhai', 'dekho', 'kaisa') and NEVER mention Indian creators.\n"
+        )
+    return base
 
 
 def find_clips(words, db, duration, title="", uploader="", max_clips=6, min_len=15, max_len=60, log=print, game=None):
@@ -501,6 +516,23 @@ def look_for_facecam(jpeg: bytes, timeout=None) -> dict:
     if said_no:
         return {"looked": True, "box": None}
     return {"looked": False, "box": None}
+
+RESCUE_SCHEMA = {"type": "OBJECT", "properties": {"title": {"type": "STRING"}}, "required": ["title"]}
+
+
+def rescue_title(old_title: str, game: str = "") -> str:
+    """Generate one fresh <52 char #Shorts curiosity title for a stalled Short."""
+    prompt = (
+        f"This {game or 'gaming'} YouTube Short got under 5 views with its current title: {_safe(old_title, 100)}\n"
+        "Write ONE completely different, high-CTR curiosity title (strictly under 52 chars, 1 reaction emoji, "
+        "ending with #Shorts) that names the specific game or creator/action hook using a shocking question angle. Never reuse the old wording."
+    )
+    out, _m, _u = ask_ai(prompt, RESCUE_SCHEMA, purpose="Title rescue")
+    t = roman.to_roman(_text((out or {}).get("title"), 65)).strip()
+    if t and "#shorts" not in t.lower():
+        t = (t[:43].rstrip() + " #Shorts").strip()
+    return t[:60] if t and t.lower() != (old_title or "").strip().lower() else ""
+
 
 SIGNAL_JUDGE = """You judge a live stream ONLY from its reaction signals. You cannot hear the words or see the video.
 Each line is a 2-second slice: [seconds] L=how much louder than usual the streamer was (0 = normal,
@@ -658,7 +690,9 @@ def _fix_caption_words(words: list, title: str = "", lang: str = "") -> list:
     prompt = (
         "These are the words of a short video clip's captions, one per line with its number, written by a speech "
         "model. Rewrite each word so the captions read correctly: numbers as digits (eleven -> 11, twenty five "
-        "dollars -> $25, first -> 1st only where natural), correct spelling of names, games and brands, fix obvious "
+        "dollars -> $25, first -> 1st only where natural), correct spelling of names, games and brands (e.g. "
+        "Free Fire, Garena, Raistar, Ajjubhai, Amitbhai, Booyah, Gloo Wall, Grandmaster, AWM, MP40, GTA, "
+        "Los Santos, Vice City, Oppressor, Trevor, Franklin, Michael), fix obvious "
         "mishearings, capitalise sentence starts and proper names, add sentence punctuation onto the word it follows. "
         "Do not reword, summarise or censor. " + hinglish + "Return a JSON array with EXACTLY one string per input line, in the same "
         "order. Use \"\" for a word that should disappear because it was merged into the previous one (for example "

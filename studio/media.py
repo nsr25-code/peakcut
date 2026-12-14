@@ -22,6 +22,12 @@ _yt_refused_until = 0.0
 YT_BLOCKED = ("YouTube isn't letting PeakCut download videos right now. Upload the video file instead, or use a "
               "Twitch or Kick link. YouTube links will be tried again in a few minutes.")
 _BOT_CHECK = re.compile(r"not a bot|confirm you.?re not|sign in to confirm(?! your age)", re.I)
+_TRANSIENT_YT_ERR = re.compile(
+    r"getaddr|not a bot|confirm you.?re not|sign in to confirm(?! your age)|"
+    r"page needs to be reloaded|timed out|temporary failure|connectionreset|"
+    r"remote end closed|requested format is not available|transporterror|http error 429",
+    re.I,
+)
 
 
 class YouTubeBlocked(RuntimeError):
@@ -100,21 +106,69 @@ def _ydl(opts):
         "extract_flat": "in_playlist",
         "playlistend": 1,
         "socket_timeout": 30,
-        "concurrent_fragment_downloads": 1,
-        "sleep_requests": 1.0,
-        "source_address": "0.0.0.0",
+        "concurrent_fragment_downloads": 3,
+        "http_chunk_size": 2_097_152,
+        "sleep_requests": 0,
+        "retries": 6,
+        "fragment_retries": 6,
+        "extractor_retries": 4,
         "overwrites": True,
-        "continue_dl": False,
+        "continue_dl": True,
         "file_access_retries": 15,
-        "retry_sleep_functions": {"file_access": lambda n: 1.0},
+        "retry_sleep_functions": {
+            "http": lambda n: min(8.0, 1.5 * (2 ** n)),
+            "fragment": lambda n: min(8.0, 1.5 * (2 ** n)),
+            "extractor": lambda n: 2.0,
+            "file_access": lambda n: 1.0,
+        },
         "windowsfilenames": True,
-        "extractor_args": {"youtube": {"player_client": ["android", "ios", "web"]}},
     }
     node_exe = Path(r"C:\Program Files\nodejs\node.exe")
     if node_exe.exists():
         default_opts["js_runtimes"] = {"node": {"path": str(node_exe)}}
     default_opts.update(opts)
     return yt_dlp.YoutubeDL(default_opts)
+
+
+def _with_yt_fallback(url: str, fn):
+    """Run a yt-dlp operation with dual-stack default first, then transient backoff & client fallbacks."""
+    plans = (
+        {},
+        {},
+        {"extractor_args": {"youtube": {"player_client": ["tv_embedded"]}}},
+        {"extractor_args": {"youtube": {"player_client": ["android_vr"]}}},
+    )
+    last_err = None
+    for idx, extra in enumerate(plans):
+        try:
+            return fn(extra)
+        except Exception as err:
+            last_err = err
+            if not (is_youtube(url) and _TRANSIENT_YT_ERR.search(str(err))) or idx == len(plans) - 1:
+                raise
+            time.sleep(2.5 * (idx + 1))
+    raise last_err
+
+
+def _run_download(url: str, out_dir: Path, stem: str, base_opts: dict) -> Path:
+    """Download media via yt-dlp with fallback clients while preserving Windows partial-file lock rescue."""
+    def _attempt(extra):
+        merged = {**base_opts, **extra}
+        try:
+            with _youtube_guard(url), _ydl(merged) as ydl:
+                ydl.download([url])
+        except Exception:
+            if any(p.is_file() and p.stat().st_size > 50000 for p in out_dir.glob(stem + "*")):
+                return _biggest(out_dir, stem)
+            for leftover in out_dir.glob(stem + "*"):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            raise
+        return _biggest(out_dir, stem)
+
+    return _with_yt_fallback(url, _attempt)
 
 
 def _video_format(height):
@@ -150,8 +204,10 @@ def _biggest(job_dir: Path, stem: str) -> Path:
 
 def info(url: str) -> dict:
     """Title, channel and length, without downloading anything."""
-    with _youtube_guard(url), _ydl({}) as ydl:
-        i = ydl.extract_info(url, download=False)
+    def _run(extra):
+        with _youtube_guard(url), _ydl(extra) as ydl:
+            return ydl.extract_info(url, download=False)
+    i = _with_yt_fallback(url, _run)
     return {"title": i.get("title") or "", "uploader": i.get("uploader") or i.get("channel") or "",
             "duration": float(i.get("duration") or 0), "is_live": bool(i.get("is_live")),
             "thumbnail": i.get("thumbnail") or "", "kind": i.get("_type") or "video"}
@@ -163,17 +219,19 @@ def youtube_words(url: str):
     if not is_youtube(url):
         return None
     import json
-    with _youtube_guard(url), _ydl({}) as ydl:
-        i = ydl.extract_info(url, download=False)
-        auto = i.get("automatic_captions") or {}
-        key = next((k for k in auto if k.endswith("-orig")), None)
-        if not key and i.get("language") in auto:
-            key = i["language"]
-        track = next((f for f in auto.get(key) or [] if f.get("ext") == "json3" and f.get("url")), None) if key else None
-        if not track:
-            return None
-        raw = ydl.urlopen(track["url"]).read(40_000_000)
-    return _caption_words(json.loads(raw)), key.replace("-orig", "")
+    def _run(extra):
+        with _youtube_guard(url), _ydl(extra) as ydl:
+            i = ydl.extract_info(url, download=False)
+            auto = i.get("automatic_captions") or {}
+            key = next((k for k in auto if k.endswith("-orig")), None)
+            if not key and i.get("language") in auto:
+                key = i["language"]
+            track = next((f for f in auto.get(key) or [] if f.get("ext") == "json3" and f.get("url")), None) if key else None
+            if not track:
+                return None
+            raw = ydl.urlopen(track["url"]).read(40_000_000)
+            return _caption_words(json.loads(raw)), key.replace("-orig", "")
+    return _with_yt_fallback(url, _run)
 
 
 def youtube_english_words(url: str):
@@ -182,18 +240,20 @@ def youtube_english_words(url: str):
     if not is_youtube(url):
         return None
     import json
-    with _youtube_guard(url), _ydl({}) as ydl:
-        i = ydl.extract_info(url, download=False)
-        tracks = []
-        for group in (i.get("subtitles") or {}, i.get("automatic_captions") or {}):
-            for k in ("en", "en-US", "en-GB"):
-                tracks.append(next((f for f in group.get(k) or [] if f.get("ext") == "json3" and f.get("url")), None))
-        track = next((t for t in tracks if t), None)
-        if not track:
-            return None
-        raw = ydl.urlopen(track["url"]).read(40_000_000)
-    words = _caption_words(json.loads(raw))
-    return words or None
+    def _run(extra):
+        with _youtube_guard(url), _ydl(extra) as ydl:
+            i = ydl.extract_info(url, download=False)
+            tracks = []
+            for group in (i.get("subtitles") or {}, i.get("automatic_captions") or {}):
+                for k in ("en", "en-US", "en-GB"):
+                    tracks.append(next((f for f in group.get(k) or [] if f.get("ext") == "json3" and f.get("url")), None))
+            track = next((t for t in tracks if t), None)
+            if not track:
+                return None
+            raw = ydl.urlopen(track["url"]).read(40_000_000)
+            words = _caption_words(json.loads(raw))
+            return words or None
+    return _with_yt_fallback(url, _run)
 
 
 def _caption_words(data: dict) -> list:
@@ -288,15 +348,12 @@ def download_audio(url: str, job_dir: Path, on_progress=None) -> Path:
         if on_progress and d.get("status") == "downloading" and total:
             on_progress(d.get("downloaded_bytes", 0) / total)
 
-    try:
-        with _youtube_guard(url), _ydl({"format": "ba[ext=m4a]/ba/worst", "outtmpl": str(job_dir / "audio_src.%(ext)s"),
-                   "progress_hooks": [hook]}) as ydl:
-            ydl.download([url])
-    except Exception as e:
-        # Self-healing: if file was actually downloaded but locked during rename, _biggest will resolve it
-        if not (list(job_dir.glob("audio_src*"))):
-            raise
-    return _biggest(job_dir, "audio_src")
+    opts = {
+        "format": "ba[ext=m4a]/ba/worst",
+        "outtmpl": str(job_dir / "audio_src.%(ext)s"),
+        "progress_hooks": [hook],
+    }
+    return _run_download(url, job_dir, "audio_src", opts)
 
 
 def download(url: str, job_dir: Path, height=720, on_progress=None) -> Path:
@@ -320,13 +377,7 @@ def download(url: str, job_dir: Path, height=720, on_progress=None) -> Path:
     if on_progress:
         opts["progress_hooks"] = [hook]
 
-    try:
-        with _youtube_guard(url), _ydl(opts) as ydl:
-            ydl.download([url])
-    except Exception:
-        if not (list(job_dir.glob("source*"))):
-            raise
-    return _biggest(job_dir, "source")
+    return _run_download(url, job_dir, "source", opts)
 
 
 def download_section(url: str, out_dir: Path, stem: str, start: float, end: float, height=720, exact=False) -> Path:
@@ -344,13 +395,7 @@ def download_section(url: str, out_dir: Path, stem: str, start: float, end: floa
             "download_ranges": download_range_func(None, [(max(0.0, start), end)])}
     if exact:
         opts["force_keyframes_at_cuts"] = True
-    try:
-        with _youtube_guard(url), _ydl(opts) as ydl:
-            ydl.download([url])
-    except Exception:
-        if not (list(out_dir.glob(stem + "*"))):
-            raise
-    return _biggest(out_dir, stem)
+    return _run_download(url, out_dir, stem, opts)
 
 
 def find_offset(full: np.ndarray, part: np.ndarray, expected: float, search=20.0) -> float:

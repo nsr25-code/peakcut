@@ -211,11 +211,15 @@ def _remap(path, folder: Path):
     return path
 
 
-def _load_file(f: Path, uid: str):
+def _load_file(f: Path, uid: str, only_new: bool = False) -> str | None:
+    if only_new and f.parent.name in _jobs:
+        return None
     try:
         job = json.loads(f.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
-        return
+        return None
+    if only_new and job.get("id") in _jobs:
+        return None
     job.update(dir=str(f.parent), user=uid)
     job.setdefault("kind", "video")
     job.setdefault("creator", None)
@@ -245,20 +249,30 @@ def _load_file(f: Path, uid: str):
                 job.setdefault("remake", []).append(c["id"])
             else:
                 c.update(status="error", error="Interrupted by a restart. Open it and press Save and re-make.")
-    _jobs[job["id"]] = job
-    _by_user.setdefault(uid, {})[job["id"]] = job
+    with _lock:
+        if only_new and job["id"] in _jobs:
+            return None
+        _jobs[job["id"]] = job
+        _by_user.setdefault(uid, {})[job["id"]] = job
+    return job["id"]
 
 
-def load_user(uid: str):
+def load_user(uid: str, only_new: bool = False) -> list[str]:
     d = config.USERS_DIR / uid
+    loaded = []
     for f in list((d / "jobs").glob("*/job.json")) + list((d / "creators").glob("*/*/*/job.json")):
-        _load_file(f, uid)
+        jid = _load_file(f, uid, only_new=only_new)
+        if jid:
+            loaded.append(jid)
+    return loaded
 
 
-def load_all():
+def load_all(only_new: bool = False) -> list[str]:
+    loaded = []
     for d in config.USERS_DIR.iterdir():
         if d.is_dir():
-            load_user(d.name)
+            loaded.extend(load_user(d.name, only_new=only_new))
+    return loaded
 
 
 def all_jobs() -> list:
@@ -379,7 +393,7 @@ def cancel(jid: str) -> bool:
             _set(job, status="cancelled", stage="Cancelled by user", error="Cancelled by user")
             try:
                 d = Path(job["dir"])
-                for pattern in ("*.src.mp4", "*.part", "*.ytdl", "*.wav", "source.*"):
+                for pattern in ("*.src.mp4", "*.part", "*.ytdl", "*.wav", "source.*", "audio_src*"):
                     for f in d.glob(pattern):
                         f.unlink(missing_ok=True)
                     for f in (d / "clips").glob(pattern):
@@ -441,7 +455,9 @@ def render_one(job, clip, words):
         src = Path(clip["src"]) if clip.get("src") else Path(job["source_path"])
         if not clip.get("src"):
             clip["end"] = min(clip["end"], job["duration"])
-        local = dict(clip, start=clip["start"] - off, end=clip["end"] - off, hook=roman.to_roman(clip.get("hook") or ""))
+        g_low = (job.get("game") or "").lower()
+        voice_region = "us" if ("gta" in g_low or "grand theft auto" in g_low) else "in"
+        local = dict(clip, start=clip["start"] - off, end=clip["end"] - off, hook=roman.to_roman(clip.get("hook") or ""), voice=voice_region)
         near = _caption_words(job, clip, words, off) if clip.get("captions", True) else []
         out = render.render_clip(src, d / "clips", clip["id"], local, near, job["width"], job["height"])
         clip.update(out, status="done", version=clip.get("version", 0) + 1, error=None)
@@ -537,7 +553,7 @@ def _english_part(job, clip):
 
 
 LONG_VIDEO = 40 * 60   # above this, fetch only the pieces that become clips
-PAD = 8                # seconds kept either side of a fetched piece, so clips can be re-trimmed
+PAD = 4                # seconds kept either side of a fetched piece, so clips can be re-trimmed
 
 
 def _piece_again(job, clip):
@@ -677,17 +693,30 @@ def _run_job(job):
             _set(job, thumb=True)
         usage.set_context(job["creator"], meta["title"])
         span = (o["range_end"] or meta["duration"]) - (o["range_start"] or 0)
-        pieces = False  # Sequential clean pipeline: full video downloaded upfront, sliced locally via FFmpeg
         existing_source = [p for p in d.glob("source.*") if p.suffix not in (".part", ".ytdl") and p.stat().st_size > 500000]
         if existing_source:
+            pieces = False
             source_file = existing_source[0]
+            info = media.probe(source_file)
+            _set(job, source_path=str(source_file), width=info["width"], height=info["height"], duration=info["duration"])
+            audio_file = source_file
+        elif span > 180:
+            pieces = True
+            existing_audio = [p for p in d.glob("audio_src*") if p.suffix not in (".part", ".ytdl") and p.stat().st_size > 50000]
+            if existing_audio:
+                audio_file = existing_audio[0]
+            else:
+                _set(job, stage="Downloading audio track (fast piece mode)", progress=0.03)
+                audio_file = media.download_audio(src["url"], d,
+                                                  on_progress=lambda p: _set(job, progress=0.03 + 0.10 * p))
         else:
-            _set(job, stage="Downloading full video (sequential pipeline)", progress=0.03)
+            pieces = False
+            _set(job, stage="Downloading short video", progress=0.03)
             source_file = media.download(src["url"], d, int(o.get("quality", 720)),
                                          on_progress=lambda p: _set(job, progress=0.03 + 0.12 * p))
-        info = media.probe(source_file)
-        _set(job, source_path=str(source_file), width=info["width"], height=info["height"], duration=info["duration"])
-        audio_file = source_file
+            info = media.probe(source_file)
+            _set(job, source_path=str(source_file), width=info["width"], height=info["height"], duration=info["duration"])
+            audio_file = source_file
         if is_cancelled(job["id"]):
             return
     else:
@@ -711,8 +740,7 @@ def _run_job(job):
     span = (hi - lo) / 16000
     db = media.loudness_per_second(audio[lo:hi])
 
-    # Exactly 5 clips per day target
-    target_clips = 5
+    target_clips = max(1, min(5, int(o.get("max_clips") or 4)))
     o["max_clips"] = target_clips
     job["options"]["max_clips"] = target_clips
     save(job)
@@ -766,7 +794,7 @@ def _run_job(job):
             render_one(job, clip, words_now)
 
     cpus = os.cpu_count() or 4
-    renders = ThreadPoolExecutor(2 if cpus < 8 else min(6, cpus // 6))  # more clips made at once on a bigger machine
+    renders = ThreadPoolExecutor(min(4, max(2, cpus // 2)))  # parallelize clip renders cleanly across available cores
     futures = []
     step = BLOCK * 16000 if span > PROGRESSIVE_FROM else hi - lo
     blocks = [(x, min(hi, x + step)) for x in range(lo, hi, step)] or [(lo, hi)]
@@ -874,15 +902,17 @@ def _run_job(job):
                 min_thresh = 90
         qualified = sorted([c for c in found if int(c.get("score") or 0) >= min_thresh], key=lambda c: -int(c.get("score") or 0))[:5]
         if not qualified and found:
-            # Self-healing: if scores fell slightly below min_thresh, boost the top energetic moments
-            found = sorted(found, key=lambda c: -int(c.get("score") or 0))[:min(len(found), int(o.get("max_clips", 4)))]
-            for idx, c in enumerate(found):
-                c["score"] = max(90, 94 - idx)
+            # Rescue only near-miss high-energy moments (>=85) instead of forcing weak filler clips
+            near_miss = sorted([c for c in found if int(c.get("score") or 0) >= 85], key=lambda c: -int(c.get("score") or 0))[:2]
+            for c in near_miss:
+                c["score"] = min_thresh
+            found = near_miss
         else:
             found = qualified
         for c in found:
+            clip_style = "hype" if (o["style"] == "bounce" and job.get("creator") and c.get("category") in ("clutch", "rage", "shock")) else o["style"]
             c.update(id=f"clip{len(job['clips']) + 1:02d}", start=round(c["start"] + shift, 2),
-                     end=round(c["end"] + shift, 2), style=o["style"], layout=o["layout"],
+                     end=round(c["end"] + shift, 2), style=clip_style, layout=o["layout"],
                      captions=o.get("captions", True), status="queued", version=0)
             # Only the gameplay layout uses a webcam, so it is only looked for then, and only once: a
             # stream with no webcam is not looked for again on every clip of it.
@@ -929,7 +959,7 @@ def _run_job(job):
             if sp.is_file() and "clips" not in sp.parts:
                 sp.unlink(missing_ok=True)
                 job["source_path"] = ""
-        for pattern in ("*.src.mp4", "*.part", "*.ytdl", "*.wav", "source.*"):
+        for pattern in ("*.src.mp4", "*.part", "*.ytdl", "*.wav", "source.*", "audio_src*"):
             for f in d.glob(pattern):
                 f.unlink(missing_ok=True)
             for f in (d / "clips").glob(pattern):
@@ -1016,16 +1046,15 @@ def _disk_watcher():
     while True:
         time.sleep(15)
         try:
-            load_all()
+            newly_loaded = set(load_all(only_new=True))
+            if not newly_loaded:
+                continue
             with _q.cv:
-                queued_ids = set()
-                for q in _q.lines.values():
-                    for it in q:
-                        if it[0] == "job":
-                            queued_ids.add(it[1])
-            for j in all_jobs():
-                if j.get("status") == "queued" and j["id"] not in queued_ids:
-                    _q.put(("job", j["id"], None), user=j["user"])
+                queued_ids = {it[1] for q in _q.lines.values() for it in q if it[0] == "job"}
+            for jid in newly_loaded:
+                j = _jobs.get(jid)
+                if j and j.get("status") == "queued" and jid not in queued_ids and jid not in _cancelled:
+                    _q.put(("job", jid, None), user=j["user"])
         except Exception:
             pass
 

@@ -440,46 +440,45 @@ def generate_engaging_comment(title: str, game: str = "") -> str:
             ]
         else:
             options = [
-                "Is gameplay ko 1 se 10 me kitne stars doge? Comment me rate karo! ⭐👇",
+                "Is gameplay ko 1 se 10 me kitne stars doge? Next part ke liye SUBSCRIBE karo! ⭐👇",
                 "End tak kis kis ne dekha? Sabse shocking moment konsa laga aapko? 😱",
-                "Aap Free Fire kab se khel rahe ho? Year comment karo (2018, 2020, etc.)! 🎮",
-                "Agle video me kiska gameplay dekhna chahte ho? Name comment karo! 🔥👇",
+                "Aap Free Fire kab se khel rahe ho? Year comment karo aur squad ke sath share karo! 🎮",
+                "Part 2 chahiye toh SUBSCRIBE karke 'NEXT' comment karo! 🔥👇",
             ]
         return random.choice(options)
 
-    # GTA Comments
+    # GTA Comments (100% American English for US Audience)
     else:
         if any(k in t for k in ["POLICE", "5 STAR", "CHASE", "BUSTED"]):
             options = [
-                "Agar 5-star police aapke peeche hoti toh aap kitni der survive kar paate? 💀👇",
-                "GTA me police se bachne ki sabse best jagah konsi hai? Tunnel ya Subway? 🚓💨",
-                "Bhai ye escape plan kisne banaya tha haha! 10/10 tactics! 🔥",
+                "How long would you survive with a 5-star wanted level? Be honest 💀👇",
+                "What's your go-to spot to lose 5-star cops in GTA — tunnel or subway? 🚓💨",
+                "10/10 getaway or pure panic? Rate this escape! 🔥",
             ]
         elif any(k in t for k in ["STEAL", "STEALING", "SUPERCAR", "HEIST", "SECRET", "MYTH"]):
             options = [
-                "GTA 5 me aapki all-time favourite supercar konsi hai? Name comment karo! 🏎️💨",
-                "Ye secret car location kis kis ko pehle se pata thi? Sach sach batao! 👀👇",
-                "GTA 6 me aisi aur crazy cars dekhna chahte ho kya? Comments me batao! 🔥",
+                "What's your all-time favorite supercar in GTA 5? Drop it below! 🏎️💨",
+                "Did you actually know about this hidden spot already? 👀👇",
+                "Who else is hyped for GTA 6 chaos like this? 🔥",
             ]
         elif any(k in t for k in ["GTA 6", "VICE CITY", "LEAK"]):
             options = [
-                "GTA 6 ke liye kitne excited ho? 1 se 100 me rating do! 🌴🔥",
-                "GTA 6 aane ke baad sabse pehle kaun sa kaam karoge? Comment karo! 🚗💨",
-                "Vice City ki vibes kis kis ko miss ho rahi thi? Reaction do! 🌊👇",
+                "Rate your GTA 6 hype from 1 to 100 right now! 🌴🔥",
+                "What's the very first thing you're doing when GTA 6 drops? Comment below! 🚗💨",
+                "Vice City physics already look insane — yes or no? 🌊👇",
             ]
         elif any(k in t for k in ["STUNT", "IMPOSSIBLE", "BUMPER", "CAR", "RACE"]):
             options = [
-                "Ye stunt 100% luck tha ya pure calculated physics? Sach batana! 🚗💨👇",
-                "GTA 5 me bumper cars khelna kis kis ka favourite hai? Hands up! 🙋‍♂️🚗",
-                "Agar aap is car me hote toh bach paate? Honest reaction do! 😂🔥",
-                "Is impossible stunt ko 1 se 10 me kitne marks doge? Rate karo! 🏆",
+                "Pure skill or 100% dumb luck? Drop your verdict below! 🚗💨👇",
+                "Would you survive this stunt race or rage quit? 😂🔥",
+                "Rate this impossible GTA stunt from 1 to 10! 🏆",
             ]
         else:
             options = [
-                "Michael, Trevor aur Franklin me se aapka favourite character kaun hai? 💥👇",
-                "End tak kis kis ne dekha? Sabse funny part konsa laga? 😂",
-                "GTA 5 abhi tak kaun kaun khelta hai? PC ya PS5/Xbox? 🎮",
-                "Is scene ko 1 se 10 me rate karo sab log! Best comment pin hoga! 📌🔥",
+                "Michael, Trevor, or Franklin — who's your GOAT? 💥👇",
+                "Wait till the end 😭 What would you do in this lobby? 🔥",
+                "Still playing GTA 5 on PC, PS5, or Xbox? Drop yours! 🎮",
+                "Rate this clip 1 to 10 — pinning the best comment! 📌🔥",
             ]
         return random.choice(options)
 
@@ -515,6 +514,49 @@ def youtube_post_comment(acc, video_id: str, comment_text: str) -> dict:
     except Exception as e:
         print(f"[YouTube] Could not post comment on {video_id}: {e}", flush=True)
         return {}
+
+
+def youtube_update_title(acc, video_id: str, new_title: str) -> bool:
+    """Update a YouTube video's title while preserving its existing description, tags, and category."""
+    if not video_id or not new_title:
+        return False
+    tok = _yt_token(acc)
+    headers = {"Authorization": f"Bearer {tok}"}
+    r = httpx.get("https://www.googleapis.com/youtube/v3/videos",
+                  params={"part": "snippet", "id": video_id}, headers=headers, timeout=30)
+    if r.status_code != 200:
+        return False
+    items = r.json().get("items") or []
+    if not items:
+        return False
+    snip = items[0]["snippet"]
+    snip["title"] = re.sub(r"[<>]", "", new_title)[:100]
+    u = httpx.put("https://www.googleapis.com/youtube/v3/videos",
+                  params={"part": "snippet"}, json={"id": video_id, "snippet": snip}, headers=headers, timeout=30)
+    return u.status_code == 200
+
+
+def youtube_set_privacy(acc, video_id: str, privacy: str = "unlisted") -> bool:
+    """Safely update a YouTube video's privacyStatus (e.g., unlist dead 0-view old Shorts without deleting)."""
+    if not video_id or privacy not in ("public", "unlisted", "private"):
+        return False
+    tok = _yt_token(acc)
+    headers = {"Authorization": f"Bearer {tok}"}
+    r = httpx.get("https://www.googleapis.com/youtube/v3/videos",
+                  params={"part": "status", "id": video_id}, headers=headers, timeout=30)
+    if r.status_code != 200:
+        return False
+    items = r.json().get("items") or []
+    if not items:
+        return False
+    st = items[0].get("status") or {}
+    if st.get("privacyStatus") == privacy:
+        return True
+    st["privacyStatus"] = privacy
+    st.pop("publishAt", None)
+    u = httpx.put("https://www.googleapis.com/youtube/v3/videos",
+                  params={"part": "status"}, json={"id": video_id, "status": st}, headers=headers, timeout=30)
+    return u.status_code == 200
 
 
 def youtube_views(acc, ids: list) -> dict:
