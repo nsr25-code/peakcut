@@ -421,7 +421,7 @@ def fresh_search_url(query: str) -> str:
     return f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(term)}&sp=EgQIAxAB"
 
 
-def enrich_and_filter_fresh(items: list, game_type: str = "gta", max_age_days: float = 10.0) -> list:
+def enrich_and_filter_fresh(items: list, game_type: str = "gta", max_age_days: float = 5.0) -> list:
     """Verify real publishedAt/views/duration via YouTube Data API and strictly drop old/over-clipped videos."""
     if not items:
         return []
@@ -435,9 +435,16 @@ def enrich_and_filter_fresh(items: list, game_type: str = "gta", max_age_days: f
     vid_meta = {}
     try:
         uid = auth.local_user().id
+        tok = None
         with ctx.as_user(uid):
-            yt_accs = [a for a in accounts._all() if a.get("platform") == "youtube"]
-            tok = accounts._yt_token(yt_accs[0]) if yt_accs else None
+            for acc in accounts._all():
+                if acc.get("platform") == "youtube":
+                    try:
+                        tok = accounts._yt_token(acc)
+                        if tok:
+                            break
+                    except Exception:
+                        continue
         if tok:
             headers = {"Authorization": f"Bearer {tok}"}
             ids = [c["id"] for c in cands]
@@ -496,7 +503,7 @@ def enrich_and_filter_fresh(items: list, game_type: str = "gta", max_age_days: f
             continue
         if days <= max_age_days and views >= 1500:
             fresh_items.append(c)
-        elif days <= 21.0 and views >= 3000:
+        elif days <= 7.0 and views >= 3000:
             fallback_items.append(c)
 
     return fresh_items if fresh_items else fallback_items
@@ -770,7 +777,7 @@ def _queue_channel_target(target: str, uid: str, state: dict, processed: set, po
                 if len(candidates) >= 16:
                     break
                 time.sleep(0.2)
-    candidates = enrich_and_filter_fresh(candidates, game_type=target, max_age_days=10.0)
+    candidates = enrich_and_filter_fresh(candidates, game_type=target, max_age_days=5.0)
     candidates = [c for c in candidates if c.get("id") not in processed]
     if not candidates:
         return False

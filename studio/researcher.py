@@ -110,7 +110,7 @@ def get_top_leads(game_type: str = "gta", limit: int = 3) -> list:
         l for l in leads
         if l.get("id") not in processed
         and l.get("date_known")
-        and float(l.get("days_ago") or 99) <= 10.0
+        and float(l.get("days_ago") or 99) <= 5.0
         and check(l.get("title", ""))
     ][:limit]
 
@@ -191,24 +191,24 @@ def scout_idle_trends():
     _write_data(data)
 
     from . import autopilot
-    # 1. Scout GTA Candidates (verified real upload date <= 10 days!)
+    # 1. Scout GTA Candidates (verified real upload date <= 5 days!)
     gta_leads = []
     for ch in random.sample(GTA_SCOUT_CHANNELS, min(3, len(GTA_SCOUT_CHANNELS))):
         gta_leads.extend(_fetch_candidates(ch["url"], "gta", limit=4))
     for q in random.sample(GTA_SCOUT_QUERIES, min(2, len(GTA_SCOUT_QUERIES))):
         gta_leads.extend(_fetch_candidates(q, "gta", limit=4))
-    gta_leads = autopilot.enrich_and_filter_fresh(gta_leads, game_type="gta", max_age_days=10.0)
+    gta_leads = autopilot.enrich_and_filter_fresh(gta_leads, game_type="gta", max_age_days=5.0)
     for it in gta_leads:
         it["velocity"] = round(autopilot.gta_public_demand_score(it), 1)
     top_gta = sorted(gta_leads, key=lambda x: -x["velocity"])[:8]
 
-    # 2. Scout Free Fire Candidates (verified real upload date <= 10 days!)
+    # 2. Scout Free Fire Candidates (verified real upload date <= 5 days!)
     ff_leads = []
     for ch in random.sample(FF_SCOUT_CHANNELS, min(3, len(FF_SCOUT_CHANNELS))):
         ff_leads.extend(_fetch_candidates(ch["url"], "freefire", limit=4))
     for q in random.sample(FF_SCOUT_QUERIES, min(2, len(FF_SCOUT_QUERIES))):
         ff_leads.extend(_fetch_candidates(q, "freefire", limit=4))
-    ff_leads = autopilot.enrich_and_filter_fresh(ff_leads, game_type="freefire", max_age_days=10.0)
+    ff_leads = autopilot.enrich_and_filter_fresh(ff_leads, game_type="freefire", max_age_days=5.0)
     for it in ff_leads:
         it["velocity"] = round(autopilot.freefire_public_demand_score(it), 1)
     top_ff = sorted(ff_leads, key=lambda x: -x["velocity"])[:8]
